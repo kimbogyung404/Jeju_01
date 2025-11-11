@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1,shrink-to-fit=no,user-scalable=no" />
+<title>Short Lines • Glass Blur with Words</title>
+<style>
+  html,body{height:100%}
+  body{
+    margin:0; overflow:hidden;
+    background-color:#39B7BB;
+    font-family:"돋움","Dotum",sans-serif;
+    position:relative;
+  }
+  .word-layer{
+    position:fixed; inset:0; pointer-events:none; overflow:hidden; z-index:0;
+  }
+  .word{
+    position:absolute;
+    color:rgba(255,255,255,0.8);
+    font-size:20px; white-space:nowrap; user-select:none;
+  }
+  canvas{
+    position:fixed; inset:0; display:block; z-index:2; /* 🎨 줄은 가장 위 */
+  }
+  /* 🦵 legs.gif — 줄보다 아래(단어 위) */
+  .legs-gif{
+    position:fixed;
+    top:0; left:50%;
+    transform:translateX(-50%) scale(0.75);
+    transform-origin:top center;
+    z-index:1; /* ✅ 단어(0) 위, 줄(2) 아래 */
+    pointer-events:none;
+  }
+</style>
+</head>
+<body>
+
+<!-- 제주어 단어 레이어 (맨 뒤) -->
+<div class="word-layer" id="words"></div>
+
+<!-- 🦵 GIF (맨 위 중앙이지만 줄 아래 레이어) -->
+<img src="legs.gif" alt="legs animation" class="legs-gif" />
+
+<!-- 줄 캔버스 -->
+<canvas id="cv"></canvas>
+
+<script>
+(() => {
+  const words=[
+    "느단손","오르손","독세기","구덕","아기구덕","요람","허벅","물동이",
+    "마농","바농","심방","무당","도새기","배또롱","상뻬"
+  ];
+  const wordLayer=document.getElementById("words");
+
+  function placeWords(){
+    const W=window.innerWidth,H=window.innerHeight,count=40,minY=220;
+    for(let i=0;i<count;i++){
+      const w=document.createElement("div");
+      w.className="word";
+      w.textContent=words[Math.floor(Math.random()*words.length)];
+      w.style.left=Math.random()*W+"px";
+      w.style.top=(minY+Math.random()*(H-minY))+"px";
+      w.style.opacity=(0.3+Math.random()*0.5).toFixed(2);
+      wordLayer.appendChild(w);
+    }
+  }
+  placeWords();
+
+  const cvs=document.getElementById('cv');
+  const ctx=cvs.getContext('2d');
+  const DPR=Math.min(devicePixelRatio||1,2);
+
+  const ROWS=30,COLS=20,THICK=24*DPR,GAP_Y=0*DPR,COL_GAP=-20*DPR;
+  const MARGIN_X=-10*DPR,MARGIN_Y=200*DPR;
+  const BASE_LEN_FRAC=0.68,EXTRA_LEN=80*DPR;
+  const REACT_R=40*DPR,REACT_SPD=0.48,RETURN_SPD=0.28;
+  const ANGLE_LIMIT=85*Math.PI/180,EXTRA_STEP_X=40*DPR;
+
+  const LINE_COLORS=["#0F6685","#23A9B2","#8EC6C4"];
+  const randomColor=()=>LINE_COLORS[Math.floor(Math.random()*LINE_COLORS.length)];
+
+  let Wc=0,Hc=0,COL_W=0; const segs=[];
+  const lerp=(a,b,t)=>a+(b-a)*t;
+  const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
+  const lerpAngle=(a,b,t)=>{const TAU=Math.PI*2;let d=(b-a+Math.PI)%TAU-Math.PI;return a+d*t;};
+
+  function drawCapsulePath(ax,ay,ang,len,thick){
+    const r=thick/2;
+    ctx.translate(ax,ay); ctx.rotate(ang);
+    ctx.beginPath();
+    ctx.moveTo(r,-r); ctx.lineTo(len-r,-r);
+    ctx.arc(len-r,0,r,-Math.PI/2,Math.PI/2);
+    ctx.lineTo(r,r); ctx.arc(r,0,r,Math.PI/2,-Math.PI/2);
+    ctx.closePath();
+  }
+  function fillCapsule(ax,ay,ang,len,thick,fill,alpha=1){
+    ctx.save(); ctx.globalAlpha=alpha;
+    drawCapsulePath(ax,ay,ang,len,thick);
+    ctx.fillStyle=fill; ctx.fill(); ctx.restore();
+  }
+  function distPointToRotatedSegment(px,py,ax,ay,ang,len){
+    const bx=ax+Math.cos(ang)*len, by=ay+Math.sin(ang)*len;
+    const vx=bx-ax, vy=by-ay, wx=px-ax, wy=py-ay;
+    const c1=vx*wx+vy*wy; if(c1<=0)return Math.hypot(px-ax,py-ay);
+    const c2=vx*vx+vy*vy; if(c2<=c1)return Math.hypot(px-bx,py-by);
+    const t=c1/c2, qx=ax+t*vx, qy=ay+t*vy; return Math.hypot(px-qx,py-qy);
+  }
+
+  function resize(){
+    Wc=cvs.width=Math.floor(innerWidth*DPR);
+    Hc=cvs.height=Math.floor(innerHeight*DPR);
+    cvs.style.width=innerWidth+"px"; cvs.style.height=innerHeight+"px";
+    layout();
+  }
+  addEventListener('resize',resize);
+
+  function layout(){
+    segs.length=0;
+    const totalGap=COL_GAP*(COLS-1);
+    COL_W=(Wc-MARGIN_X*2-totalGap)/COLS;
+    const baseStepX=COL_W+COL_GAP,stepX=baseStepX+EXTRA_STEP_X;
+    const totalH=ROWS*THICK+(ROWS-1)*GAP_Y;
+    const startY=Math.max(MARGIN_Y,(Hc-totalH)/2)+THICK/2;
+    const startX=MARGIN_X;
+    for(let r=0;r<ROWS;r++){
+      const cy=startY+r*(THICK+GAP_Y);
+      for(let c=0;c<COLS;c++){
+        const colLeft=startX+c*stepX;
+        const baseLen=COL_W*BASE_LEN_FRAC+EXTRA_LEN;
+        segs.push({
+          anchor:{x:colLeft,y:cy},
+          base:{angle:0,length:baseLen},
+          cur:{angle:0,length:baseLen},
+          color:randomColor()
+        });
+      }
+    }
+  }
+
+  const pointer={x:0,y:0,down:false};
+  function setPos(e){
+    if(e.touches&&e.touches[0]){pointer.x=e.touches[0].clientX*DPR;pointer.y=e.touches[0].clientY*DPR;}
+    else{pointer.x=e.clientX*DPR;pointer.y=e.clientY*DPR;}
+  }
+  cvs.addEventListener('mousemove',setPos,{passive:true});
+  cvs.addEventListener('touchmove',e=>{setPos(e);e.preventDefault();},{passive:false});
+  cvs.addEventListener('mousedown',e=>{setPos(e);pointer.down=true;});
+  addEventListener('mouseup',()=>{pointer.down=false;});
+  cvs.addEventListener('touchstart',e=>{setPos(e);pointer.down=true;},{passive:false});
+  addEventListener('touchend',()=>{pointer.down=false;});
+
+  function frame(){
+    ctx.clearRect(0,0,Wc,Hc);
+    for(const s of segs){
+      s.cur.length=s.base.length;
+      let target=0;
+      if(pointer.down){
+        const d=distPointToRotatedSegment(pointer.x,pointer.y,s.anchor.x,s.anchor.y,s.cur.angle,s.cur.length);
+        if(d<=REACT_R){
+          target=clamp(Math.atan2(pointer.y-s.anchor.y,pointer.x-s.anchor.x),-ANGLE_LIMIT,ANGLE_LIMIT);
+        }
+      }
+      s.cur.angle=lerpAngle(s.cur.angle,target,pointer.down?REACT_SPD:RETURN_SPD);
+      fillCapsule(s.anchor.x,s.anchor.y,s.cur.angle,s.cur.length,THICK,s.color,1);
+    }
+    requestAnimationFrame(frame);
+  }
+
+  resize();
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
